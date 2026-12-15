@@ -48,7 +48,7 @@
 - Prefer unversioned tags (`Python`, `PyPy`); keep version requirements in the title or body. Avoid synonyms, vague labels and tags for tools or platforms mentioned only in passing.
 - Taxonomy terms generate public archive URLs. When renaming or removing a term, review its use across all posts and check the generated `/categories/` and `/tags/` archives with a Hugo build.
 
-## HugoBlox Customization Points
+## HugoBlox Customisation Points
 - `layouts/_partials/hbx/blocks/resume-biography/block.html` customises the home biography block; `cta-button-list/block.html` renders the home buttons from `content/_index.md`.
 - `layouts/_partials/hooks/body-end/change-background-colour.html` rotates the home background hue and synchronises giscus theme changes; `enable-vercel-*.html` inject Vercel analytics scripts.
 - `assets/css/custom.css` contains narrow visual overrides for mobile padding, transparent CTA backgrounds, dark-mode steps, footer spacing, and biography spacing.
