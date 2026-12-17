@@ -61,10 +61,7 @@ An Apple Watch Series 12 (46mm ceramic case).
 
 - I mainly use [ChatGPT](https://chatgpt.com/), both for chatting on the go and for AI-assisted programming with Codex. At work, I use an internal desktop app based on [OpenCode](https://opencode.ai) to access third-party models provided by my company.
 
-- [Visual Studio Code](https://code.visualstudio.com) has been my primary editor for many years.
-
-  - I know VS Code is built on top of [Electron](https://www.electronjs.org). I used this framework to develop a cross-platform desktop app once. Tbh, it was not bad, but I never found a simple way to make it "lightweight" in the time I had. Every framework has trade-offs, right?
-  - I explored [Sublime Text](https://www.sublimetext.com) and [Zed](https://zed.dev). They were gorgeous. Perhaps I may switch to another editor one day? 🤔
+- After years of using [Visual Studio Code](https://code.visualstudio.com), I've finally switched to [Zed](https://zed.dev).
 
 - I use the following IDEs for their features, or because they're part of the team's setup when working on larger codebases.
 
