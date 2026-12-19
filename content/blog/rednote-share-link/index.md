@@ -26,130 +26,209 @@ image:
   # filename: my-image.jpg  # Uncomment to load an image from `assets/media/` instead.
 ---
 
-I came across [a website](https://uid.ejfkdev.com/) on X that checks whether a shared link reveals the sharer's social account. I was curious: when I send someone a post, what else goes with it?
+On X, I came across [a website](https://uid.ejfkdev.com/) that checks whether a shared link gives away the sharer's social media account. If I send a mate a RedNote post about a cat, have I just sent them my profile as well?
 
-I started by looking at the request the site sent when I clicked its query button. Calling that endpoint from Python would have been easy enough, but it wouldn't explain how the lookup worked. I wanted to try the calculation myself, using one of my own links.
-
-RedNote turned out to be a manageable example. I put together a small Python script for the token format I'd found; it needs only the standard library and works offline.
+I had a look at the request the site sent when I clicked its query button. I could have made the same request from Python, but I'd still have had no idea how it worked. So I took one of my own RedNote links to see how far I could get with just the URL.
 
 {{< toc mobile_only=true is_open=true >}}
 
 {{% steps %}}
 
-### The parameter to look for
+### Which ID is mine?
 
-A RedNote share URL can contain several IDs. The one in the `/explore/` path belongs to the post; I was looking for the account behind the share.
+A long RedNote (Xiaohongshu) share link can contain several IDs. The one after `/explore/` identifies the post. If I share somebody else's post, where do I come into it?
 
-The parameter I needed was `shareRedId`. I found the decoding method in cnlnn's [分享链接是如何暴露分享者的](https://cnlnn.pages.dev/posts/share-link-identity-tracking/). That article describes a reversible transformation of a 24-character hexadecimal account ID:
+The clue was in a query parameter called `shareRedId`. I found the explanation in cnlnn's [分享链接是如何暴露分享者的](https://cnlnn.pages.dev/posts/share-link-identity-tracking/). In the format I was looking at, the account ID starts out as 24 uppercase hexadecimal digits. RedNote adds a fixed offset to each character's ASCII value and encodes the resulting 24 bytes using Base64URL. That gives me a 32-character token.
 
-1. Convert the ID to uppercase.
-2. Add a fixed offset to each character's ASCII value, using a different offset for each position.
-3. Base64URL-encode the resulting 24 bytes.
+I've used cnlnn's synthetic token throughout. All the post IDs, account IDs and query values in the examples are made up. Here's what I get when I work backwards from the token.
 
-To decode it, reverse those steps. There is no secret key involved: the fixed offsets are enough.
+| Stage | Value |
+| --- | --- |
+| `shareRedId` | `Mjc0Mzc6OkA-QEZETExFTDY0Ozo4OjxA` |
+| Base64URL-decoded bytes, shown as text | `27437::@>@FDLLEL64;:8:<@` |
+| After subtracting the offsets | `0123456789ABCDEF01234567` |
+| Account ID as it appears in a profile URL | `0123456789abcdef01234567` |
 
-The method and the sample token below come from that article, under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). I added input checks and a command-line interface.
+The pair of colons in `27437::` shows why the position matters. Both have the same ASCII value, 58. At the first colon I subtract 5, which gives me 53, the ASCII value of `5`. At the next one I subtract 4, which gives me 54, the ASCII value of `6`.
 
-### Make the decoder fussy
+I tried the same calculation with my own token and appended the ID to `/user/profile/` on RedNote. A plain HTTP request didn't give me the profile details, so I opened the URL in a browser. Sure enough, there I was. The ID in the URL was different from the RedNote account number displayed on my profile.
 
-I wanted malformed input to fail clearly, especially if RedNote changed the format later.
+### What if the post won't open?
 
-The script accepts one long RedNote URL, an inline Markdown link containing it, or a raw token. URLs must use HTTP or HTTPS and belong to `xiaohongshu.com` or one of its subdomains. The scheme and hostname are case-insensitive, but `shareRedId` is case-sensitive: it must appear exactly once, with a non-empty value, in the query rather than the fragment.
+Even if the post won't open, the address bar can still give me everything I need. Here's a direct link, followed by the address of an error page that contains it.
 
-Copied links sometimes contain escaped ampersands. The script handles backslash-escaped ampersands and explicit HTML forms such as `&amp;`, `&AMP;`, `&#38;` and `&#x26;`, including leading zeros in the numeric forms. It leaves other HTML entities alone so query parameters stay intact. It also accepts balanced parentheses within the URL in an inline Markdown link, though this is not a full Markdown parser.
+```text
+https://www.xiaohongshu.com/explore/example?a=1&shareRedId=Mjc0Mzc6OkA-QEZETExFTDY0Ozo4OjxA
+```
 
-Then it checks the token itself:
+```text
+https://www.xiaohongshu.com/404/example?originalUrl=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2Fexample%3Fa%3D1%26shareRedId%3DMjc0Mzc6OkA-QEZETExFTDY0Ozo4OjxA
+```
 
-- exactly 32 Base64URL characters;
-- decoded bytes which become exactly 24 uppercase hexadecimal characters after subtracting the offsets;
-- an exact match when those characters are encoded again.
+The second address has just one query parameter, `originalUrl`. Its value is the entire first address. The `&` before `shareRedId` has become `%26` and the `=` after it has become `%3D`. As far as the error page is concerned, they're part of a value.
 
-The script returns the account ID in lowercase and builds a profile URL from it. Anything outside the supported format raises an error.
+That's why I use `parse_qs` twice, once on each query string. The first call gives me the original URL. The second gives me the token. Calling `unquote` on the whole address first would turn that `%26` into a parameter separator on the wrong page.
 
-For a short link, you'll need to follow its redirect first and copy the resulting long URL. The script doesn't do that network request for you.
+I only unwrap one `/404/` page. It must have exactly one non-empty `originalUrl` and no `shareRedId` of its own. I check the original address just as I would if I'd pasted it directly.
 
-### The Python script
+A short link is a different matter. If all I've got is a short code, I need to follow the redirect in a browser first. I can then copy the full address, even if it's a `/404/` URL like the one above. The Python script itself makes no network requests.
 
-Here is the complete script, including the calculation, input handling and command-line entry point. It runs on Python 3 and needs no third-party packages. Copy this block into a local file named `rednote_share_id.py` to try it.
+### What counts as one link?
+
+It took me more lines of Python to pick those 32 characters out of the text I'd copied than to decode them.
+
+For instance, copying a link as Markdown can give me `[URL](URL)`. There are two copies of the address, but only one link. The script checks that the addresses match after undoing ampersand escapes. It also accepts `[URL]( URL )` and `[URL](<URL>)`. With a text label such as `[cat](URL)`, I just need the destination. It has to be an absolute URL in its own right.
+
+Three details are worth remembering for next time.
+
+- If I replace `a=1` in the example with `a=(one(two))` and wrap the link in Markdown, stopping at the first `)` loses the very parameter I'm after. I count the parentheses instead. A literal `](` in the address needs encoding as `%5D%28`.
+- I undo `\&` and explicit ampersand references such as `&amp;`, `&AMP;`, `&#038;` and `&#x26;`. A general HTML decoder can turn `&copy=1` into `©=1`, which rather spoils the query string.
+- I pass `keep_blank_values=True` to `parse_qs`. If I append `&shareRedId=` to the example link, the default behaviour would silently drop that second occurrence and leave me with what looks like a perfectly good token.
+
+The script accepts HTTP and HTTPS URLs on `xiaohongshu.com` and its subdomains. The scheme and hostname are case-insensitive. If I specify a port, it must be in the range 0 to 65535 and use ASCII decimal digits. The same rules apply to the error page and the original URL.
+
+The post URL needs exactly one non-empty `shareRedId` in its query string, spelt just like that. Anything after `#` belongs to the fragment and doesn't count.
+
+A caption is fine, provided there's only one link. If I also paste a valid token as a separate word or on a line of its own, the script rejects the whole lot. I'd rather paste it again than get the wrong account ID.
+
+### Trying it offline
+
+Save the script as `rednote_share_id.py`. It uses only the Python 3 standard library. The method and sample token come from [cnlnn's article](https://cnlnn.pages.dev/posts/share-link-identity-tracking/), licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). I added the link handling, checks and command-line interface.
+
+{{< spoiler text="Show the complete Python script" >}}
 
 ```python
 #!/usr/bin/env python3
-"""Offline decoder for the known 24-byte RedNote shareRedId format.
+"""Decode a RedNote shareRedId offline.
 
-Algorithm and synthetic vector: cnlnn, CC BY-NC-SA 4.0.
-https://creativecommons.org/licenses/by-nc-sa/4.0/
-Reference:
+Method and sample token by cnlnn (CC BY-NC-SA 4.0).
 https://cnlnn.pages.dev/posts/share-link-identity-tracking/
-No HTTP requests, third-party dependencies, or account enumeration.
+https://creativecommons.org/licenses/by-nc-sa/4.0/
 """
 import argparse
 import base64
 import json
 import re
 import sys
+from contextlib import suppress
 from urllib.parse import parse_qs, urlsplit
 
 OFFSETS = (2, 6, 2, 0, 3, 5, 4, 9, 6, 7, 5, 2,
            9, 8, 0, 6, 6, 3, 9, 7, 4, 5, 6, 9)
 
 
-def extract(value):
-    """Decode one token or long share URL; reject unknown formats."""
-    value = value.strip().replace(r"\&", "&")
-    # Decode explicit ampersand escapes, not query names such as &copy=1.
-    value = re.sub(r"&(?:amp|AMP|#0*38|#[xX]0*26);", "&", value)
-    urls = []
-    position = 0
-    url_pattern = re.compile(r'https?://[^\s<>"]+', re.IGNORECASE)
-    while True:
-        match = url_pattern.search(value, position)
-        if match is None:
-            break
-        if urls:
-            raise ValueError("Supply exactly one share URL.")
-        start = match.start()
-        url = match.group()
-        # Only a surrounding Markdown/prose parenthesis is a delimiter.
-        # Balanced parentheses inside a URL belong to its path or query.
-        if start > 0 and value[start - 1] == "(":
-            depth = 0
-            for index, char in enumerate(url):
-                if char == "(":
-                    depth += 1
-                elif char == ")":
-                    if depth == 0:
-                        url = url[:index]
-                        break
-                    depth -= 1
-        urls.append(url)
-        position = start + len(url)
-    if urls:
-        parsed = urlsplit(urls[0])
-        host = (parsed.hostname or "").lower()
-        if host != "xiaohongshu.com" and not host.endswith(".xiaohongshu.com"):
-            raise ValueError("Supply a RedNote long URL, not a short link or another domain.")
-        params = parse_qs(parsed.query, keep_blank_values=True)
-        candidates = params.get("shareRedId", [])
-        if len(candidates) != 1 or not candidates[0]:
-            raise ValueError("Expected one nonempty shareRedId parameter.")
-        token = candidates[0]
-    else:
-        token = value
-
+def decode(token):
     if not re.fullmatch(r"[A-Za-z0-9_-]{32}", token):
-        raise ValueError("Unsupported shareRedId: expected 32 Base64URL characters.")
+        raise ValueError("Expected 32 Base64URL characters.")
     raw = base64.b64decode(token, altchars=b"-_", validate=True)
-    recovered = bytes((byte - shift) % 256 for byte, shift in zip(raw, OFFSETS))
-    if not re.fullmatch(rb"[0-9A-F]{24}", recovered):
-        raise ValueError("Token does not match the known UID encoding.")
-    uid = recovered.decode("ascii").lower()
-    encoded = base64.urlsafe_b64encode(
-        bytes(byte + shift for byte, shift in zip(recovered, OFFSETS))
-    ).decode("ascii")
-    if encoded != token:
-        raise ValueError("Token failed the exact round-trip check.")
+    digits = bytes((b - n) % 256 for b, n in zip(raw, OFFSETS))
+    if not re.fullmatch(rb"[0-9A-F]{24}", digits):
+        raise ValueError("Unrecognised account ID format.")
+    check = bytes(b + n for b, n in zip(digits, OFFSETS))
+    if base64.urlsafe_b64encode(check).decode("ascii") != token:
+        raise ValueError("The token failed the round-trip check.")
+    return digits.decode("ascii").lower()
+
+
+def ampersands(text):
+    # A general HTML decoder could change &copy=1 into ©=1.
+    return re.sub(r"&(?:amp|AMP|#0*38|#[xX]0*26);", "&", text.replace(r"\&", "&"))
+
+
+def read_url(url):
+    if "](" in url or re.search(r'[\s\x00-\x1f\x7f<>"]', url):
+        raise ValueError("Expected an uninterrupted URL.")
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        # Check each label separately so IDNA cannot introduce extra dots.
+        labels = [part.encode("idna") for part in host.split(".")]
+    except ValueError:
+        raise ValueError("Invalid URL.") from None
+
+    if parts.scheme not in ("http", "https") or re.search(r"[\[\]\\]", parts.netloc):
+        raise ValueError("Expected an HTTP or HTTPS URL.")
+    if host != "xiaohongshu.com" and not host.endswith(".xiaohongshu.com"):
+        raise ValueError("Expected a long RedNote URL.")
+    label = rb"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    if len(b".".join(labels)) > 253 or any(not re.fullmatch(label, x) for x in labels):
+        raise ValueError("Invalid hostname.")
+    port = parts.netloc.rsplit("@", 1)[-1].partition(":")[2].lstrip("0")
+    if port and (not re.fullmatch(r"[0-9]{1,5}", port) or int(port) > 65535):
+        raise ValueError("Invalid port.")
+    return parts.path, parse_qs(parts.query, keep_blank_values=True)
+
+
+def one(params, name):
+    values = params.get(name, [])
+    if len(values) != 1 or not values[0]:
+        raise ValueError(f"Expected exactly one non-empty {name}.")
+    return values[0]
+
+
+def token_from_url(url):
+    path, params = read_url(url)
+    if path.startswith("/404/"):
+        if "shareRedId" in params:
+            raise ValueError("Unexpected shareRedId on the error page.")
+        original = one(params, "originalUrl")
+        path, params = read_url(ampersands(original))
+        if path.startswith("/404/"):
+            raise ValueError("Nested error pages are unsupported.")
+    return one(params, "shareRedId")
+
+
+# Match a Markdown destination before looking for a URL inside it.
+LINK = re.compile(
+    r'(?:\[(?P<label>(?ai:https?)://[^\s<>"]+?))?\]\(\s*(?P<angle><?)(?=[^\s<>"])'
+    r'|(?<![A-Za-z0-9+.-])(?=(?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^\s<>"])'
+)
+
+
+def find_url(text):
+    match = LINK.search(text)
+    if not match:
+        return None
+    start = match.end()
+    url = re.match(r'[^\s<>"]*', text[start:]).group()
+    # An empty capture means a Markdown destination without angle brackets.
+    # A plain URL can also be enclosed in parentheses in a caption.
+    if match["angle"] == "" or (start and text[start - 1] == "("):
+        depth = 0
+        for i, char in enumerate(url):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                if depth == 0:
+                    url = url[:i]
+                    break
+                depth -= 1
+    rest = text[start + len(url):]
+    if not url or LINK.search(rest):
+        raise ValueError("Expected a single URL.")
+    if match["label"] is not None:
+        closing = r">\s*\)" if match["angle"] else r"\s*\)"
+        if match["label"] != url or not re.match(closing, rest):
+            raise ValueError("The Markdown label and destination must match.")
+    return url
+
+
+def extract(value):
+    text = ampersands(value.strip())
+    url = find_url(text)
+    if url is None:
+        uid = decode(text)
+    else:
+        # A separate token in a caption would give us two inputs.
+        for word in re.finditer(r"(?<!\S)[A-Za-z0-9_-]{32}(?!\S)", text):
+            try:
+                decode(word.group())
+            except ValueError:
+                continue
+            raise ValueError("Supply either a link or a token.")
+        uid = decode(token_from_url(url))
     return {
-        "platform": "RedNote",
+        "platform": "xiaohongshu",
         "account_id": uid,
         "profile_url": "https://www.xiaohongshu.com/user/profile/" + uid,
         "evidence_parameter": "shareRedId",
@@ -158,97 +237,147 @@ def extract(value):
     }
 
 
+def diagnostic(message, end="\n"):
+    if sys.stderr is not None:
+        print(message, end=end, file=sys.stderr, flush=True)
+
+
+class Parser(argparse.ArgumentParser):
+    def print_help(self, file=None):
+        stream = sys.stdout if file is None else file
+        if stream is None:
+            diagnostic("Error: cannot display help.")
+            self.exit(1)
+        print(self.format_help(), file=stream, end="", flush=True)
+
+    def error(self, message):
+        # The default message can echo a link supplied as an extra argument.
+        diagnostic(self.format_usage() + "Error: supply one share URL or shareRedId.")
+        self.exit(2)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("value", nargs="?", help="Share URL, Markdown link, or raw shareRedId")
-    args = parser.parse_args()
+    parser = Parser(description=__doc__)
+    parser.add_argument("value", nargs="?", help="Long URL, Markdown link or shareRedId")
+    value = parser.parse_args().value
     try:
-        value = args.value
         if value is None:
-            value = input("Paste share URL or shareRedId: ") if sys.stdin.isatty() else sys.stdin.read()
-        print(json.dumps(extract(value), ensure_ascii=False, indent=2))
-        return 0
-    except (ValueError, EOFError) as exc:
-        print("Error: " + str(exc), file=sys.stderr)
+            if sys.stdin is None:
+                raise ValueError("No input available.")
+            if sys.stdin.isatty():
+                diagnostic("Paste a share URL or shareRedId: ", end="")
+                value = sys.stdin.readline()
+            else:
+                value = sys.stdin.read()
+        result = extract(value)
+    except ValueError as exc:
+        diagnostic(f"Error: {exc}")
         return 2
+    if sys.stdout is None:
+        diagnostic("Error: standard output is unavailable.")
+        return 1
+    print(json.dumps(result, indent=2), flush=True)
+    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except OSError:
+        # A second flush during shutdown could change the exit status.
+        with suppress(OSError):
+            diagnostic("Error: could not read input or write output.")
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                with suppress(OSError):
+                    stream.close()
+        sys.exit(1)
 ```
 
-There is one offset per decoded byte. The 32-character token gives us 24 bytes, so `zip` processes all of them after the length check. Subtraction wraps modulo 256; the hexadecimal check then rejects values that don't fit the expected encoding.
+{{< /spoiler >}}
 
-The ampersand replacement is deliberately narrow. A general-purpose HTML decoder can interpret the `&copy` in `&copy=1` as a copyright symbol and alter the query. Likewise, stopping at the first closing parenthesis could lose part of a query containing `(one(two))`, including a duplicate `shareRedId` further along. The URL scan preserves balanced parentheses within the URL and treats the closing parenthesis of the Markdown link as a separate delimiter.
-
-`keep_blank_values=True` preserves empty query values so an empty `shareRedId` cannot slip past the checks, even alongside a valid one. Repeated `shareRedId` parameters also fail: there's no good reason to guess which one was intended. The leading dot in the hostname suffix check prevents a lookalike domain from passing as a subdomain.
-
-Re-encoding the recovered bytes should reproduce the token exactly. This checks format consistency; it does not establish token authenticity, account existence or the identity of the sender.
-
-After saving the code above as `rednote_share_id.py`, run it with a raw token or a quoted long URL. With no argument in a terminal, it prompts for one line. When input is piped or redirected, it reads until the end of the input and treats the whole lot as a single value, not a batch. An argument supplied on the command line takes precedence over standard input.
-
-Successful decoding writes one JSON object to standard output and exits with status 0. Invalid input writes an error to standard error and exits with status 2.
+Here's the command for the sample token. I can also put either of the two example URLs between the quotes and get the same result.
 
 ```bash
 python3 rednote_share_id.py 'Mjc0Mzc6OkA-QEZETExFTDY0Ozo4OjxA'
 ```
 
-### Trying a sample token
+```json
+{
+  "platform": "xiaohongshu",
+  "account_id": "0123456789abcdef01234567",
+  "profile_url": "https://www.xiaohongshu.com/user/profile/0123456789abcdef01234567",
+  "evidence_parameter": "shareRedId",
+  "round_trip_matches": true,
+  "profile_verified": false
+}
+```
 
-Here is cnlnn's artificial test vector, so you can try it without using a personal link:
+Even this made-up example gives me `"round_trip_matches": true`. All that means is that adding the offsets back and encoding the bytes again reproduces the token exactly. It tells me nothing about whether the token is genuine or the account exists. The script never opens the profile, so `profile_verified` is always `false`. I had to do that bit myself.
 
-| Stage | Value |
-| --- | --- |
-| Input `shareRedId` | `Mjc0Mzc6OkA-QEZETExFTDY0Ozo4OjxA` |
-| Base64URL-decoded bytes, shown as text | `27437::@>@FDLLEL64;:8:<@` |
-| Recovered account ID | `0123456789abcdef01234567` |
-| Re-encoded token | `Mjc0Mzc6OkA-QEZETExFTDY0Ozo4OjxA` |
+For my own link, I'd leave the argument out so the URL stays out of my shell history. I'd also keep the JSON to myself, as it contains the account ID and profile URL.
 
-The odd-looking text in the second row is what comes straight out of Base64URL decoding. Subtract the offsets to get the ID; add them back and encode again to recover the input token.
+```bash
+python3 rednote_share_id.py
+```
 
-### Checking my own link
+That prompts for one line. Some terminals cut off long pastes, which is particularly awkward when one URL contains another. On my Mac I can copy the address and pipe it straight in.
 
-The output has two Boolean fields that are easy to confuse:
+```bash
+pbpaste | python3 rednote_share_id.py
+```
 
-- `round_trip_matches: true` means the decoded ID encodes back to the original token. It doesn't tell us whether the account exists.
-
-- `profile_verified: false` is always false, because the script never loads the profile.
-
-My own token passed the round-trip check. I opened the resulting URL in a browser and, sure enough, it was my profile. A plain HTTP fetch hadn't returned the profile details, so I needed the browser for that check. The internal account ID was also different from the RedNote account number shown on my profile. That confirmed the result for my own link; the offline calculation alone cannot verify a profile.
-
-A forwarded link can still carry the original sharer's token, though. If a mate sends me somebody else's link, decoding it may lead to that person's account rather than my mate's.
+An argument takes precedence over standard input. If I pipe or redirect text into the script without an argument, it reads the whole lot as one input. The prompt and error messages go to standard error, so I can redirect the JSON on its own. A successful run exits with status 0, invalid input with 2 and an I/O failure with 1.
 
 ### A few regression checks
 
-Save this as `test_rednote_share_id.py` beside `rednote_share_id.py` and run it with `python3 test_rednote_share_id.py` to check the expected result, a few copied-link formats and inputs that should fail:
+The useful test for me is whether I get exactly the same result from the token, the post URL and the error page. I've also included a few cases where I'd want the script to complain.
+
+Save this as `test_rednote_share_id.py` alongside the script and run `python3 test_rednote_share_id.py`. If all the checks pass, it prints nothing.
 
 ```python
+from urllib.parse import urlencode
+
 from rednote_share_id import extract
 
 TOKEN = "Mjc0Mzc6OkA-QEZETExFTDY0Ozo4OjxA"
+POST = "https://www.xiaohongshu.com/explore/example?a=1&shareRedId=" + TOKEN
+
+
+def error_page(url):
+    return "https://www.xiaohongshu.com/404/example?" + urlencode({"originalUrl": url})
+
+
+page = error_page(POST)
 result = extract(TOKEN)
 assert result["account_id"] == "0123456789abcdef01234567"
 assert result["round_trip_matches"] is True
 assert result["profile_verified"] is False
 
-# Reuse the scheme and hostname from the generated profile URL.
-origin = result["profile_url"].split("/user/profile/")[0]
 for value in (
-    origin.upper() + "/?shareRedId=" + TOKEN,
-    origin + "/?shareRedId=" + TOKEN + "&copy=1",
-    origin + "/?a=1&#038;shareRedId=" + TOKEN,
-    "[post](" + origin + "/?a=(one(two))&shareRedId=" + TOKEN + ")",
+    POST, page, "A cat\n" + POST, "Cat // " + POST,
+    POST + "#shareRedId=ignored",
+    f"[{page}]( <{page}> )",
+    "[cat](" + POST.replace("a=1", "a=(one(two))") + ")",
+    error_page(POST.replace("&", "&amp;")),
+    POST + "&copy=1",
 ):
-    assert extract(value)["account_id"] == result["account_id"]
+    assert extract(value) == result
 
 for value in (
     "", "abc", "A" * 32, TOKEN + "=",
-    origin + "/explore/example",
-    origin + "/?shareRedId=" + TOKEN + "&shareRedId=" + TOKEN,
-    origin + "/?shareRedId=" + TOKEN + "&a=(one)&shareRedId=" + TOKEN,
-    origin + "/?shareRedId=" + TOKEN + ")",
-    origin + "/#shareRedId=" + TOKEN,
-    origin + "/?shareredid=" + TOKEN,
+    POST.replace("&", "#"),
+    POST.replace("shareRedId", "shareredid"),
+    POST + "&shareRedId=",
+    POST + "\n" + page,
+    POST + "\n" + TOKEN,
+    f"[{POST}]({page})",
+    page + "&originalUrl=",
+    page + "&shareRedId=",
+    page + "&shareRedId=" + TOKEN,
+    error_page(page),
+    error_page(POST.replace("www.xiaohongshu.com", "example.org")),
+    error_page(POST.replace("&shareRedId=", "%26shareRedId%3D")),
 ):
     try:
         extract(value)
@@ -258,12 +387,10 @@ for value in (
         raise AssertionError("Unexpectedly accepted: " + repr(value))
 ```
 
-These checks run offline and print nothing if they pass; a failed assertion raises an error. The artificial token is enough to test the calculation and parsing rules without putting my real share URL or account details in the examples.
+### Back to the cat
 
-### What the link gave away
+So yes, with a link like mine, my mate gets the cat and a way to find my public profile. If they forward the link unchanged, it still points to me. The token alone can't tell you who sent the message.
 
-I meant to share a post, but the URL also provided a route to my public profile. It didn't expose a password or grant access to private posts. Still, that was more than I'd intended to send.
-
-Removing the extra parameters is a separate job. Some may affect whether the post opens, so I'd want to check the cleaned link before relying on it. For this experiment, understanding how the account ID got there was enough.
+I'd be tempted to chop everything off after the post ID. Some of those parameters may be needed to open the post, though, so I'd try the shorter address in a browser before sending it. And if all I get is an error page, I'll still have a look at the address bar.
 
 {{% /steps %}}
