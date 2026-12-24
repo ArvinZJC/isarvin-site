@@ -29,24 +29,36 @@ image:
 
 LoongArch64 has an awkward bit of history: the ecosystem is often described as split between ["old world" (旧世界) and "new world" (新世界)](https://bbs.loongarch.org/d/89). For the kind of server images I care about here, especially KylinOS Server and UnionTech OS Server, the practical target is still old-world compatibility.
 
-That is why the firmware file matters. A newer LoongArch64 UEFI build is not automatically better for these guests. For this workflow, `QEMU_EFI_7.2.fd` is the boringly useful choice: old enough to match the systems being installed, but still aligned with QEMU's LoongArch64 support era.
+I originally recommended `QEMU_EFI_7.2.fd` because my Kylin Server V10 VM wouldn't boot with the standard UEFI settings. The older firmware did the trick.
 
-I have shared my copy here:
+When I came back to the VM on 24 December 2026, UTM 5.0.9 (QEMU 10.0.12) got stuck at `Display output is not active.` This time, Kylin booted again when I switched back to [UTM's standard UEFI settings](#optional-use-utm-on-macos).
+
+So why did the old firmware stop working? With the same `QEMU_EFI_7.2.fd` file and no disk attached, QEMU 10.0.8 reached the UEFI shell. QEMU 10.0.9 kept reporting `Page Not Executable`. Applying just the [LoongArch page permission fix](https://github.com/qemu/qemu/commit/c38028719943eef8f8847a5d71641f37b4de312f) from 10.0.9 to 10.0.8 reproduced the fault.
+
+QEMU used to discard the no-execute (NX) bit when the LoongArch `LDPTE` instruction loaded a page table entry. That let the old firmware run code on a page it had marked as non-executable. QEMU 10.0.9 honoured the flag, and even the firmware's exception handler hit the same fault. Kylin never got a chance to start.
+
+UTM's bundled firmware reached the UEFI shell on both versions of QEMU. For the command-line examples below, I use QEMU's own UEFI files.
+
+{{< spoiler text="Original firmware (QEMU_EFI_7.2.fd) and checksum" >}}
+
+I've kept a copy for anyone reproducing the original setup. You can skip this download for the steps below.
 
 - [Google Drive](https://drive.google.com/file/d/1vRSzI4OjPD0IypBUrJoMh29qLbEsbs4u/view?usp=sharing)
-- [Baidu Netdisk](https://pan.baidu.com/s/1oovDcQMkYibFoRYQo-JfoQ?pwd=jxbd)
+- [Quark Cloud Drive](https://pan.quark.cn/s/d199c455e07b?pwd=gqkz)
 
-The file I am using is 3,801,088 bytes. Its SHA256 checksum is:
+The file is 3,801,088 bytes and has the following SHA-256 checksum.
 
 ```text
 59ab6e18af0ca75ff1556ebb4b6ad640ffbf09499710e655172254f93a2d63ba
 ```
 
-You can verify it after downloading:
+To check your copy, run the following command.
 
 ```bash
 shasum -a 256 QEMU_EFI_7.2.fd
 ```
+
+{{< /spoiler >}}
 
 > [!NOTE]
 >
@@ -73,9 +85,9 @@ On Linux, install the package that provides `qemu-system-loongarch64`. For examp
 dnf install -y qemu-system-loongarch64 qemu-img
 ```
 
-QEMU 7.2 or newer is strongly preferred. QEMU 7.1 introduced initial LoongArch support, and QEMU 7.2 included important updates. In practice, I would not spend time debugging old QEMU builds for this.
+The examples below use the LoongArch64 UEFI files supplied with Homebrew's QEMU 11.2.0. On Linux, you may need to install the firmware separately.
 
-UTM is worth knowing about on macOS because it is a pleasant QEMU-based VM manager. It can emulate a LoongArch64 VM, so the point is not that UTM is unavailable. For this old-world cloud-image workflow, though, I still prefer the direct `qemu-system-loongarch64` command because the firmware, device, monitor, and forwarding options are easier to reproduce exactly.
+For image preparation, I still prefer running `qemu-system-loongarch64` directly because it's easier to reproduce the exact firmware, device, monitor and port forwarding settings.
 
 ### Prepare the files
 
@@ -86,13 +98,19 @@ mkdir -p ~/VMs/loongarch64
 cd ~/VMs/loongarch64
 ```
 
-Put these files in that directory:
+Put the LoongArch64 server ISO in that directory. For a new VM on macOS, copy the firmware and its UEFI variable store template into the same directory.
 
-- `QEMU_EFI_7.2.fd`, downloaded from one of the cloud-drive links above.
-- A LoongArch64 server ISO, such as KylinOS Server or UnionTech OS Server.
-- A qcow2 disk created for the VM.
+```bash
+firmware_dir="$(brew --prefix qemu)/share/qemu"
+cp -n "$firmware_dir/edk2-loongarch64-code.fd" .
+cp -n "$firmware_dir/edk2-loongarch64-vars.fd" .
+```
 
-Create the disk with `qemu-img`:
+On Linux, use the matching pair of raw LoongArch64 UEFI files from your distribution and adjust the filenames below if necessary.
+
+The firmware code is read-only. The other file, `edk2-loongarch64-vars.fd`, stores settings such as the UEFI boot order. Give each VM its own copy and keep it between boots.
+
+For a fresh installation, create a disk with `qemu-img`. Skip this step if you're reusing a disk. The command overwrites any existing file with the same name.
 
 ```bash
 qemu-img create -f qcow2 KylinOS-Server-loongarch64.qcow2 40G
@@ -102,15 +120,16 @@ Adjust the filename and size for your own guest. These systems are Red Hat-like,
 
 ### Boot from an ISO
 
-The following example shows how to boot a LoongArch64 server guest from an ISO to start the installation. Adapt the filenames, resource allocations and network settings to your environment:
+This example boots the Kylin installer and forwards port `10000` on the host to the guest's SSH port. If that port is already in use, choose another one and use it in the SSH command too.
 
 ```bash
 qemu-system-loongarch64 \
   -M virt \
-  -bios QEMU_EFI_7.2.fd \
+  -drive if=pflash,unit=0,format=raw,readonly=on,file=edk2-loongarch64-code.fd \
+  -drive if=pflash,unit=1,format=raw,file=edk2-loongarch64-vars.fd \
   -cdrom KylinOS-Server-loongarch64.iso \
   -chardev socket,id=qemu-ga.0,path=qemu-ga.sock,server=on,wait=off \
-  -cpu la464-loongarch-cpu \
+  -cpu la464 \
   -device nec-usb-xhci,id=xhci,addr=0x1b \
   -device usb-kbd,id=keyboard,bus=xhci.0,port=2 \
   -device usb-tablet,id=tablet,bus=xhci.0,port=1 \
@@ -121,21 +140,21 @@ qemu-system-loongarch64 \
   -m 2G \
   -monitor telnet:localhost:5555,server=on,wait=off \
   -net nic,model=virtio \
-  -net user,hostfwd=tcp::10000-:22 \
+  -net user,hostfwd=tcp:127.0.0.1:10000-:22 \
   -smp 2 \
-  -vnc 0.0.0.0:1
+  -vnc 127.0.0.1:1
 ```
 
-For UnionTech OS Server, keep the same command structure and replace the ISO and qcow2 filenames. The main point is not the exact distribution name; it is the combination of `qemu-system-loongarch64`, `-M virt`, `QEMU_EFI_7.2.fd`, `la464-loongarch-cpu`, VirtIO devices, VNC, QEMU Guest Agent wiring, and SSH port forwarding.
+For UnionTech OS Server, keep the same command structure and replace the ISO and qcow2 filenames.
 
-Connect with a VNC viewer to the host's display `:1`, which normally means TCP port `5901`. If you add `--serial stdio`, QEMU will also print serial output in the terminal, which can be useful when the graphical display is quiet.
+On the host, connect a VNC viewer to `127.0.0.1` on port `5901` (display `:1`). If you add `-serial stdio`, QEMU will also print serial output in the terminal, which can be useful when the graphical display is quiet.
 
 During installation, treat the guest as a Red Hat-like system:
 
 - Use VirtIO-backed disk and network devices.
 - Install or keep `qemu-guest-agent` if the image-preparation workflow needs guest-agent operations later.
 - Ensure SSH is installed and enabled if you want to log in through the forwarded host port.
-- Keep the firmware file and qcow2 disk together so the boot command stays reproducible.
+- Keep both UEFI files alongside the qcow2 disk so you can reuse them on the next boot.
 
 ### Boot an installed qcow2
 
@@ -144,9 +163,10 @@ After installation, stop the emulation session and boot from the qcow2 disk with
 ```bash
 qemu-system-loongarch64 \
   -M virt \
-  -bios QEMU_EFI_7.2.fd \
+  -drive if=pflash,unit=0,format=raw,readonly=on,file=edk2-loongarch64-code.fd \
+  -drive if=pflash,unit=1,format=raw,file=edk2-loongarch64-vars.fd \
   -chardev socket,id=qemu-ga.0,path=qemu-ga.sock,server=on,wait=off \
-  -cpu la464-loongarch-cpu \
+  -cpu la464 \
   -device nec-usb-xhci,id=xhci,addr=0x1b \
   -device usb-kbd,id=keyboard,bus=xhci.0,port=2 \
   -device usb-tablet,id=tablet,bus=xhci.0,port=1 \
@@ -157,18 +177,18 @@ qemu-system-loongarch64 \
   -m 2G \
   -monitor telnet:localhost:5555,server=on,wait=off \
   -net nic,model=virtio \
-  -net user,hostfwd=tcp::10000-:22 \
+  -net user,hostfwd=tcp:127.0.0.1:10000-:22 \
   -smp 2 \
-  -vnc 0.0.0.0:1
+  -vnc 127.0.0.1:1
 ```
 
-Then SSH through the forwarded port:
+Once SSH is running, log in through the forwarded port using your guest account.
 
 ```bash
-ssh root@localhost -p 10000
+ssh -p 10000 username@127.0.0.1
 ```
 
-If the guest has no network, first use VNC or serial output to inspect it:
+If you can't connect, check the network and services from the guest console.
 
 ```bash
 ip addr
@@ -180,12 +200,14 @@ On KylinOS Server or UnionTech OS Server, the package-management commands should
 
 ```bash
 dnf install -y openssh-server qemu-guest-agent
-systemctl enable --now sshd qemu-guest-agent
+systemctl enable --now sshd
 ```
+
+On my Kylin Server V10 VM, `qemu-guest-agent` is a static systemd service, so installing the package was enough. Both SSH and the agent worked after a reboot.
 
 ### Use QEMU Monitor
 
-The `-monitor telnet:localhost:5555,server=on,wait=off` option opens a QEMU Monitor endpoint. Connect to it from the host:
+The `-monitor telnet:localhost:5555,server=on,wait=off` option opens the QEMU monitor on the host. On macOS, you can install the client with `brew install telnet` if needed.
 
 ```bash
 telnet localhost 5555
@@ -224,20 +246,20 @@ At that point the VM is ready for the usual Red Hat-like server chores: package 
 
 ### Optional: use UTM on macOS
 
-If you prefer a GUI, UTM can be configured for this kind of VM as well. I would treat it as a convenience path rather than the main recipe, because the command line is easier to copy, audit, and rerun during image work.
+For a new VM, tick **UEFI Boot** under **QEMU**. There's no need to add a `BIOS` drive.
+
+If you followed my original instructions, shut down the VM and remove only the `BIOS` drive shown below. Leave the VirtIO system disk attached, then tick **UEFI Boot**. Ticking the box alone won't switch firmware while the custom `BIOS` drive is still attached.
+
+![UTM showing the old QEMU_EFI_7.2.fd BIOS drive selected above the VirtIO system disk.](utm-bios-drive.png)
 
 The important system settings are:
 
 - Architecture: `LoongArch64`.
 - System: `QEMU LoongArch Virtual Machine (default) (virt)`.
 - CPU: `Default`, or the closest available LoongArch CPU setting exposed by your UTM build.
-- Memory and CPU cores: choose values that match your host. LoongArch64 emulation is slow, and checking `Force Multicore` may help sometimes.
+- Memory and CPU cores: choose values that match your host. **Force Multicore** is ticked in the screenshot below, but UTM warns that it can make emulation unstable or produce incorrect results.
 
 ![UTM system settings for a LoongArch64 QEMU virt machine.](utm-loongarch64-system.png)
-
-Add `QEMU_EFI_7.2.fd` as a drive with image type `BIOS`, and keep it read-only.
-
-![UTM drive settings showing QEMU_EFI_7.2.fd as a BIOS image.](utm-bios-drive.png)
 
 For display, `virtio-ramfb` is a useful starting point.
 
