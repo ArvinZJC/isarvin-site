@@ -63,7 +63,7 @@ tar -xvf pypy3.11-v7.3.18-src.tar.bz2
 
 > [!IMPORTANT]
 >
-> Patches must be applied to support LoongArch64. See [one of my GitHub repositories](https://github.com/ArvinZJC/pypy/tree/dev) for an example.
+> Apply [the LoongArch64 patch for PyPy 3.11 v7.3.18](https://github.com/ArvinZJC/pypy/commit/0f1b26bc682ce3d3086dad9be73407da3e826ffc) to the extracted source. You can also [browse the patched source](https://github.com/ArvinZJC/pypy/tree/pypy3.11-v7.3.18-loongarch64) in my GitHub fork.
 
 ### Install build-time dependencies
 
